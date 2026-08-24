@@ -3439,13 +3439,30 @@ export default function CreateInvoice() {
           payload,
         );
 
-        if (response.status === 201) {
+        if (response.status === 201 || response.status === 200) {
+          const isPostedEdit = Boolean(
+            editingId &&
+              (formData.status === "posted" ||
+                formData.status === "submitted" ||
+                Boolean(formData.fbr_invoice_number))
+          );
+
           Swal.fire({
             icon: "success",
-            title: "Invoice Saved and Validated Successfully!",
-            text: `Invoice validated with FBR and saved with number: ${response.data.data.invoice_number}`,
+            title: isPostedEdit
+              ? "Posted Invoice Updated!"
+              : "Invoice Saved and Validated Successfully!",
+            text: isPostedEdit
+              ? `Posted invoice #${response.data?.data?.invoice_number || response.data?.data?.fbr_invoice_number || ""} updated successfully.`
+              : `Invoice validated with FBR and saved with number: ${response.data.data.invoice_number}`,
             confirmButtonColor: "#28a745",
           });
+
+          if (isPostedEdit) {
+            localStorage.removeItem("editInvoiceData");
+            navigate("/your-invoices");
+            return;
+          }
           const newId = response.data?.data?.id || response.data?.data?.invoice_id;
           if (!editingId && newId) {
             setEditingId(newId);
@@ -6072,7 +6089,36 @@ export default function CreateInvoice() {
         >
           <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
             {/* Show Save Draft and Save & Validate buttons only when there are added items */}
-            {addedItems.length > 0 && (
+            {Boolean(
+              editingId &&
+                (formData.status === "posted" ||
+                  formData.status === "submitted" ||
+                  Boolean(formData.fbr_invoice_number))
+            ) ? (
+              <Button
+                onClick={handleSaveAndValidate}
+                variant="contained"
+                size="small"
+                sx={{
+                  borderRadius: 1.5,
+                  fontWeight: 700,
+                  px: 2.5,
+                  py: 0.6,
+                  fontSize: 12,
+                  letterSpacing: 0.3,
+                  boxShadow: 2,
+                  background: "#2A69B0",
+                  "&:hover": { background: "#1f5087" },
+                }}
+                disabled={saveValidateLoading}
+              >
+                {saveValidateLoading ? (
+                  <CircularProgress size={16} color="inherit" />
+                ) : (
+                  "Save"
+                )}
+              </Button>
+            ) : (
               <>
                 <Button
                   onClick={handleSave}
@@ -6132,34 +6178,34 @@ export default function CreateInvoice() {
                     "Save & Validate"
                   )}
                 </Button>
-              </>
-            )}
-            {isSubmitVisible && (
-              <Button
-                onClick={handleSubmitChange}
-                variant="contained"
-                size="small"
-                sx={{
-                  background: "#2E7D32",
-                  borderRadius: 1.5,
-                  fontWeight: 600,
-                  px: 1.5,
-                  py: 0.3,
-                  fontSize: 11,
-                  letterSpacing: 0.3,
-                  boxShadow: 1,
-                  transition: "background 0.2s",
-                  minWidth: "auto",
-                  "&:hover": { background: "#256e2b" },
-                }}
-                disabled={loading}
-              >
-                {loading ? (
-                  <CircularProgress size={16} color="inherit" />
-                ) : (
-                  "Submit"
+                {isSubmitVisible && (
+                  <Button
+                    onClick={handleSubmitChange}
+                    variant="contained"
+                    size="small"
+                    sx={{
+                      background: "#2E7D32",
+                      borderRadius: 1.5,
+                      fontWeight: 600,
+                      px: 1.5,
+                      py: 0.3,
+                      fontSize: 11,
+                      letterSpacing: 0.3,
+                      boxShadow: 1,
+                      transition: "background 0.2s",
+                      minWidth: "auto",
+                      "&:hover": { background: "#256e2b" },
+                    }}
+                    disabled={loading}
+                  >
+                    {loading ? (
+                      <CircularProgress size={16} color="inherit" />
+                    ) : (
+                      "Submit"
+                    )}
+                  </Button>
                 )}
-              </Button>
+              </>
             )}
           </Box>
         </Box>

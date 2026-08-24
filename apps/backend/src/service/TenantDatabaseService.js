@@ -5,6 +5,8 @@ import { createInvoiceItemModel } from "../model/mysql/tenant/InvoiceItem.js";
 import { createProductModel } from "../model/mysql/tenant/Product.js";
 import { createInvoiceBackupModel } from "../model/mysql/tenant/InvoiceBackup.js";
 import { createInvoiceBackupSummaryModel } from "../model/mysql/tenant/InvoiceBackupSummary.js";
+import { createInvoiceActionLogModel } from "../model/mysql/tenant/InvoiceActionLog.js";
+import { createInvoiceActionItemModel } from "../model/mysql/tenant/InvoiceActionItem.js";
 import Tenant from "../model/mysql/Tenant.js";
 import { masterSequelize } from "../config/mysql.js";
 
@@ -148,6 +150,8 @@ class TenantDatabaseService {
       const Product = createProductModel(sequelize);
       const InvoiceBackup = createInvoiceBackupModel(sequelize);
       const InvoiceBackupSummary = createInvoiceBackupSummaryModel(sequelize);
+      const InvoiceActionLog = createInvoiceActionLogModel(sequelize);
+      const InvoiceActionItem = createInvoiceActionItemModel(sequelize);
 
       // Define associations
       Invoice.hasMany(InvoiceItem, { foreignKey: "invoice_id" });
@@ -167,6 +171,10 @@ class TenantDatabaseService {
       Invoice.hasOne(InvoiceBackupSummary, { foreignKey: "original_invoice_id" });
       InvoiceBackupSummary.belongsTo(Invoice, { foreignKey: "original_invoice_id" });
 
+      // Action Log associations
+      InvoiceActionLog.hasMany(InvoiceActionItem, { foreignKey: "action_log_id" });
+      InvoiceActionItem.belongsTo(InvoiceActionLog, { foreignKey: "action_log_id" });
+
       // Sync all models to create tables
       console.log(`Creating tables in database: ${databaseName}`);
       await sequelize.sync({ alter: true });
@@ -183,6 +191,8 @@ class TenantDatabaseService {
         Product,
         InvoiceBackup,
         InvoiceBackupSummary,
+        InvoiceActionLog,
+        InvoiceActionItem,
       });
 
       console.log(
@@ -257,6 +267,8 @@ class TenantDatabaseService {
       const Product = createProductModel(sequelize);
       const InvoiceBackup = createInvoiceBackupModel(sequelize);
       const InvoiceBackupSummary = createInvoiceBackupSummaryModel(sequelize);
+      const InvoiceActionLog = createInvoiceActionLogModel(sequelize);
+      const InvoiceActionItem = createInvoiceActionItemModel(sequelize);
 
       // Define associations
       Invoice.hasMany(InvoiceItem, { foreignKey: "invoice_id" });
@@ -276,6 +288,10 @@ class TenantDatabaseService {
       Invoice.hasOne(InvoiceBackupSummary, { foreignKey: "original_invoice_id" });
       InvoiceBackupSummary.belongsTo(Invoice, { foreignKey: "original_invoice_id" });
 
+      // Action Log associations
+      InvoiceActionLog.hasMany(InvoiceActionItem, { foreignKey: "action_log_id" });
+      InvoiceActionItem.belongsTo(InvoiceActionLog, { foreignKey: "action_log_id" });
+
       // Store connection and models
       this.tenantConnections.set(databaseName, sequelize);
       this.tenantModels.set(databaseName, {
@@ -285,6 +301,8 @@ class TenantDatabaseService {
         Product,
         InvoiceBackup,
         InvoiceBackupSummary,
+        InvoiceActionLog,
+        InvoiceActionItem,
       });
 
       return {
@@ -297,6 +315,8 @@ class TenantDatabaseService {
           Product,
           InvoiceBackup,
           InvoiceBackupSummary,
+          InvoiceActionLog,
+          InvoiceActionItem,
         },
       };
     } catch (error) {

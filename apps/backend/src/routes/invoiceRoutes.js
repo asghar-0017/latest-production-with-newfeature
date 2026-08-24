@@ -41,6 +41,8 @@ router.get(
 );
 router.get("/invoices/stats/summary", requirePermission("invoice.view"), invoiceController.getInvoiceStats);
 router.get("/dashboard/summary", requirePermission("dashboard.view"), invoiceController.getDashboardSummary);
+router.get("/invoice-action-logs", requirePermission("invoice.view"), invoiceController.getInvoiceActionLogs);
+router.post("/invoice-action-logs/:logId/restore", requirePermission("invoice.edit"), invoiceController.restoreInvoiceFromActionLog);
 
 // Download invoice template (tenant-specific) - MUST come before dynamic :id route
 router.get(
@@ -52,6 +54,8 @@ router.get(
 
 // Place specific routes before dynamic ones to avoid shadowing
 router.get("/invoices/:id", requirePermission("invoice.view"), invoiceController.getInvoiceById);
+router.post("/invoices/:id/send-otp", requireAnyPermission(["invoice.edit", "invoice.delete", "invoice.update"]), invoiceController.sendInvoiceActionOtp);
+router.post("/invoices/:id/verify-otp", requireAnyPermission(["invoice.edit", "invoice.delete", "invoice.update"]), invoiceController.verifyInvoiceActionOtp);
 router.put("/invoices/:id", requirePermission("invoice.edit"), invoiceController.updateInvoice);
 router.delete("/invoices/:id", requirePermission("invoice.delete"), invoiceController.deleteInvoice);
 router.post("/invoices/:id/recover", requirePermission("invoice.delete"), invoiceController.recoverInvoice);

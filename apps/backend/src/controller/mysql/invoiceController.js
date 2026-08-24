@@ -33,8 +33,104 @@ import auditRoutes from "../../routes/auditRoutes.js";
 import AppError from "../../utils/AppError.js";
 import catchAsync from "../../utils/catchAsync.js";
 import { generateUniqueSourceInvoiceNo } from "../../utils/invoiceHelper.js";
+import ResetCode from "../../model/mysql/ResetCode.js";
+import sendActionOtpEmail from "../../utils/sendActionOtpEmail.js";
 
 const { toWords } = numberToWords;
+
+// Helper to get local formatted date string YYYY-MM-DD HH:mm:ss
+const getCurrentLocalDateTimeString = () => {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const day = String(now.getDate()).padStart(2, '0');
+  const hours = String(now.getHours()).padStart(2, '0');
+  const minutes = String(now.getMinutes()).padStart(2, '0');
+  const seconds = String(now.getSeconds()).padStart(2, '0');
+  return `${year}-${month}-${day} ${hours}:${minutes}:${seconds}`;
+};
+
+// Helper function to record action log for posted invoice (EDIT or DELETE)
+const recordInvoiceActionLog = async ({
+  tenantModels,
+  invoice,
+  invoiceItems = [],
+  actionType,
+  user = {},
+}) => {
+  try {
+    const { InvoiceActionLog, InvoiceActionItem } = tenantModels;
+    if (!InvoiceActionLog) return null;
+
+    const actionDate = getCurrentLocalDateTimeString();
+    const userEmail = user.email || null;
+    const userName = user.name || user.username || user.email?.split("@")[0] || "User";
+    const userId = user.userId || user.id || null;
+
+    const totalItems = invoiceItems.length;
+    const totalAmount = invoiceItems.reduce(
+      (sum, item) =>
+        sum + (parseFloat(item.totalValues) || parseFloat(item.total_values) || 0),
+      0
+    );
+
+    const logEntry = await InvoiceActionLog.create({
+      original_invoice_id: invoice.id,
+      action_type: actionType,
+      invoice_number: invoice.invoice_number,
+      fbr_invoice_number: invoice.fbr_invoice_number,
+      system_invoice_id: invoice.system_invoice_id,
+      status: invoice.status,
+      buyer_name: invoice.buyerBusinessName,
+      buyer_ntn: invoice.buyerNTNCNIC,
+      total_amount: totalAmount,
+      total_items: totalItems,
+      performed_by_id: userId,
+      performed_by_email: userEmail,
+      performed_by_name: userName,
+      action_date: actionDate,
+      invoice_snapshot: JSON.stringify(invoice),
+      items_snapshot: JSON.stringify(invoiceItems),
+    });
+
+    if (InvoiceActionItem && invoiceItems.length > 0) {
+      const itemsToCreate = invoiceItems.map((item) => ({
+        action_log_id: logEntry.id,
+        original_item_id: item.id || null,
+        original_invoice_id: invoice.id,
+        item_name: item.name || item.item_name || item.product_name || "",
+        hs_code: item.hsCode || item.hs_code || "",
+        product_description: item.productDescription || item.product_description || "",
+        quantity: parseFloat(item.quantity) || 0,
+        uom: item.uoM || item.uom || "",
+        rate: parseFloat(item.rate) || 0,
+        unit_price: parseFloat(item.unitPrice || item.unit_price) || 0,
+        value_sales_excluding_st: parseFloat(item.valueSalesExcludingST || item.value_sales_excluding_st) || 0,
+        fixed_notified_value_or_retail_price: parseFloat(item.fixedNotifiedValueOrRetailPrice || item.fixed_notified_value_or_retail_price) || 0,
+        total_values: parseFloat(item.totalValues || item.total_values) || 0,
+        sales_tax: parseFloat(item.salesTaxApplicable || item.sales_tax) || 0,
+        sales_tax_withheld_at_source: parseFloat(item.salesTaxWithheldAtSource || item.sales_tax_withheld_at_source) || 0,
+        extra_tax: parseFloat(item.extraTax || item.extra_tax) || 0,
+        further_tax: parseFloat(item.furtherTax || item.further_tax) || 0,
+        sro_schedule_no: item.sroScheduleNo || item.sro_schedule_no || "",
+        sro_item_serial_no: item.sroItemSerialNo || item.sro_item_serial_no || "",
+        fed_payable: parseFloat(item.fedPayable || item.fed_payable) || 0,
+        advance_income_tax: parseFloat(item.advanceIncomeTax || item.advance_income_tax) || 0,
+        discount: parseFloat(item.discount) || 0,
+        sale_type: item.saleType || item.sale_type || "",
+        bill_of_lading_uom: item.billOfLadingUoM || item.bill_of_lading_uom || "",
+      }));
+
+      await InvoiceActionItem.bulkCreate(itemsToCreate);
+    }
+
+    console.log(`✅ [ActionLog] Recorded ${actionType} action for Invoice ID ${invoice.id}`);
+    return logEntry;
+  } catch (error) {
+    console.error(`❌ [ActionLog] Error recording ${actionType} log:`, error);
+    return null;
+  }
+};
 
 // Helper function to generate system invoice ID
 
@@ -420,6 +516,8 @@ export const createInvoice = catchAsync(async (req, res, next) => {
         transctypeId,
 
         status: "posted", // Always set as posted when using createInvoice
+        submittedDate: getCurrentLocalDateTimeString(),
+        isLocked: false,
 
         fbr_invoice_number,
         sourceInvoiceNo: companyInvoiceRefNo || sourceInvoiceNo || preservedSourceInvoiceNo,
@@ -832,34 +930,60 @@ export const saveInvoice = catchAsync(async (req, res, next) => {
         throw new AppError("Invoice not found", 404);
       }
 
-      if (invoice.status !== "draft" && invoice.status !== "saved") {
-        throw new AppError("Only draft or saved invoices can be updated", 400);
+      const isPostedInvoice =
+        invoice.status === "posted" ||
+        invoice.status === "submitted" ||
+        Boolean(invoice.fbr_invoice_number);
+
+      if (isPostedInvoice) {
+        if (invoice.isLocked) {
+          throw new AppError(
+            "Invoice is locked. Editing is not allowed after 72 hours from submission.",
+            403,
+          );
+        }
+        const effectiveDateStr =
+          invoice.submittedDate ||
+          invoice.created_at ||
+          invoice.createdAt ||
+          invoice.updated_at;
+        if (effectiveDateStr) {
+          const hoursDiff =
+            (Date.now() - new Date(effectiveDateStr).getTime()) / (1000 * 60 * 60);
+          if (hoursDiff >= 72) {
+            await invoice.update({ isLocked: true }, { transaction: t });
+            throw new AppError(
+              "Invoice editing is locked as 72 hours have passed since submission.",
+              403,
+            );
+          }
+        }
+      } else if (invoice.status !== "draft" && invoice.status !== "saved") {
+        throw new AppError("Only draft, saved, or posted invoices can be updated", 400);
       }
 
       // Generate appropriate invoice number based on current status
       let updatedInvoiceNumber = invoice.invoice_number;
+      let targetStatus = isPostedInvoice ? (invoice.status || "posted") : "draft";
+      let targetFbrNumber = isPostedInvoice ? invoice.fbr_invoice_number : null;
 
-      // If changing from SAVED to DRAFT, generate new DRAFT number
-      if (
-        invoice.invoice_number &&
-        invoice.invoice_number.startsWith("SAVED_")
-      ) {
-        updatedInvoiceNumber = await generateShortInvoiceId(Invoice, "DRAFT");
-      }
-      // If changing from DRAFT to DRAFT, keep the same DRAFT number
-      else if (
-        invoice.invoice_number &&
-        invoice.invoice_number.startsWith("DRAFT_")
-      ) {
-        updatedInvoiceNumber = invoice.invoice_number; // Keep existing DRAFT number
-      }
-      // If no invoice number or other format, generate new DRAFT number
-      else {
-        updatedInvoiceNumber = await generateShortInvoiceId(Invoice, "DRAFT");
+      if (!isPostedInvoice) {
+        if (
+          invoice.invoice_number &&
+          invoice.invoice_number.startsWith("SAVED_")
+        ) {
+          updatedInvoiceNumber = await generateShortInvoiceId(Invoice, "DRAFT");
+        } else if (
+          invoice.invoice_number &&
+          invoice.invoice_number.startsWith("DRAFT_")
+        ) {
+          updatedInvoiceNumber = invoice.invoice_number;
+        } else {
+          updatedInvoiceNumber = await generateShortInvoiceId(Invoice, "DRAFT");
+        }
       }
 
       // Update invoice header
-
       await invoice.update(
         {
           invoice_number: updatedInvoiceNumber,
@@ -898,9 +1022,9 @@ export const saveInvoice = catchAsync(async (req, res, next) => {
 
           transctypeId,
 
-          status: "draft",
+          status: targetStatus,
 
-          fbr_invoice_number: null,
+          fbr_invoice_number: targetFbrNumber,
           sourceInvoiceNo: companyInvoiceRefNo || sourceInvoiceNo || invoice.sourceInvoiceNo,
         },
 
@@ -1196,6 +1320,25 @@ export const saveInvoice = catchAsync(async (req, res, next) => {
     },
   );
 
+  // Record EDIT action log if a posted invoice was edited and saved as draft/posted
+  if (result.status === "posted" || Boolean(result.fbr_invoice_number)) {
+    try {
+      const savedItems = await req.tenantModels.InvoiceItem.findAll({
+        where: { invoice_id: result.id },
+      });
+      await recordInvoiceActionLog({
+        tenantModels: req.tenantModels,
+        invoice: result,
+        invoiceItems: savedItems,
+        actionType: "EDIT",
+        user: req.user || {},
+      });
+      console.log(`✅ [ActionLog] Recorded EDIT action log in saveDraftInvoice for invoice ID ${result.id}`);
+    } catch (logErr) {
+      console.error("❌ Error recording EDIT action log in saveDraftInvoice:", logErr);
+    }
+  }
+
   res.status(201).json({
     success: true,
 
@@ -1338,30 +1481,57 @@ export const saveAndValidateInvoice = catchAsync(async (req, res, next) => {
         throw new AppError("Invoice not found", 404);
       }
 
-      if (invoice.status !== "draft" && invoice.status !== "saved") {
-        throw new AppError("Only draft or saved invoices can be updated", 400);
+      const isPostedInvoice =
+        invoice.status === "posted" ||
+        invoice.status === "submitted" ||
+        Boolean(invoice.fbr_invoice_number);
+
+      if (isPostedInvoice) {
+        if (invoice.isLocked) {
+          throw new AppError(
+            "Invoice is locked. Editing is not allowed after 72 hours from submission.",
+            403,
+          );
+        }
+        const effectiveDateStr =
+          invoice.submittedDate ||
+          invoice.created_at ||
+          invoice.createdAt ||
+          invoice.updated_at;
+        if (effectiveDateStr) {
+          const hoursDiff =
+            (Date.now() - new Date(effectiveDateStr).getTime()) / (1000 * 60 * 60);
+          if (hoursDiff >= 72) {
+            await invoice.update({ isLocked: true }, { transaction: t });
+            throw new AppError(
+              "Invoice editing is locked as 72 hours have passed since submission.",
+              403,
+            );
+          }
+        }
+      } else if (invoice.status !== "draft" && invoice.status !== "saved") {
+        throw new AppError("Only draft, saved, or posted invoices can be updated", 400);
       }
 
-      // Generate appropriate invoice number for SAVED status
+      // Generate appropriate invoice number for status
       let updatedInvoiceNumber = invoice.invoice_number;
+      let targetStatus = isPostedInvoice ? (invoice.status || "posted") : "saved";
+      let targetFbrNumber = isPostedInvoice ? invoice.fbr_invoice_number : null;
 
-      // If changing from DRAFT to SAVED, generate new SAVED number
-      if (
-        invoice.invoice_number &&
-        invoice.invoice_number.startsWith("DRAFT_")
-      ) {
-        updatedInvoiceNumber = await generateShortInvoiceId(Invoice, "SAVED");
-      }
-      // If already SAVED, keep the same SAVED number
-      else if (
-        invoice.invoice_number &&
-        invoice.invoice_number.startsWith("SAVED_")
-      ) {
-        updatedInvoiceNumber = invoice.invoice_number; // Keep existing SAVED number
-      }
-      // If no invoice number or other format, generate new SAVED number
-      else {
-        updatedInvoiceNumber = await generateShortInvoiceId(Invoice, "SAVED");
+      if (!isPostedInvoice) {
+        if (
+          invoice.invoice_number &&
+          invoice.invoice_number.startsWith("DRAFT_")
+        ) {
+          updatedInvoiceNumber = await generateShortInvoiceId(Invoice, "SAVED");
+        } else if (
+          invoice.invoice_number &&
+          invoice.invoice_number.startsWith("SAVED_")
+        ) {
+          updatedInvoiceNumber = invoice.invoice_number;
+        } else {
+          updatedInvoiceNumber = await generateShortInvoiceId(Invoice, "SAVED");
+        }
       }
 
       await invoice.update(
@@ -1402,9 +1572,9 @@ export const saveAndValidateInvoice = catchAsync(async (req, res, next) => {
 
           transctypeId,
 
-          status: "saved",
+          status: targetStatus,
 
-          fbr_invoice_number: null,
+          fbr_invoice_number: targetFbrNumber,
           sourceInvoiceNo: companyInvoiceRefNo || sourceInvoiceNo || invoice.sourceInvoiceNo,
           created_by_user_id: req.user?.userId || req.user?.id || null,
           created_by_email: req.user?.email || null,
@@ -1618,6 +1788,25 @@ export const saveAndValidateInvoice = catchAsync(async (req, res, next) => {
   } catch (backupError) {
     console.error("❌ Error creating saved backup:", backupError);
     // Don't fail the main operation if backup fails
+  }
+
+  // Record EDIT action log if a posted invoice was edited and saved
+  if (result.status === "posted" || Boolean(result.fbr_invoice_number)) {
+    try {
+      const savedItems = await req.tenantModels.InvoiceItem.findAll({
+        where: { invoice_id: result.id },
+      });
+      await recordInvoiceActionLog({
+        tenantModels: req.tenantModels,
+        invoice: result,
+        invoiceItems: savedItems.length > 0 ? savedItems : (items || []),
+        actionType: "EDIT",
+        user: req.user || {},
+      });
+      console.log(`✅ [ActionLog] Recorded EDIT action log in saveAndValidateInvoice for invoice ID ${result.id}`);
+    } catch (logErr) {
+      console.error("❌ Error recording EDIT action log in saveAndValidateInvoice:", logErr);
+    }
   }
 
   // Log audit event for invoice save and validate
@@ -2643,6 +2832,10 @@ export const getAllInvoices = async (req, res) => {
 
         fbr_invoice_number: plainInvoice.fbr_invoice_number,
 
+        submittedDate: plainInvoice.submittedDate,
+
+        isLocked: Boolean(plainInvoice.isLocked),
+
         items: (plainInvoice.InvoiceItems || []).map((item) => ({
           ...item,
 
@@ -2801,6 +2994,10 @@ export const getInvoiceById = async (req, res) => {
 
       fbr_invoice_number: plainInvoice.fbr_invoice_number,
 
+      submittedDate: plainInvoice.submittedDate,
+
+      isLocked: Boolean(plainInvoice.isLocked),
+
       items: (plainInvoice.InvoiceItems || []).map((item) => ({
         ...item,
 
@@ -2826,6 +3023,511 @@ export const getInvoiceById = async (req, res) => {
 
       message: "Error retrieving invoice",
 
+      error: error.message,
+    });
+  }
+};
+
+// Send 6-digit OTP to logged-in user email for invoice Edit/Delete action
+export const sendInvoiceActionOtp = async (req, res) => {
+  try {
+    const { Invoice } = req.tenantModels;
+    const { id } = req.params;
+    const { action = "edit" } = req.body;
+
+    const invoice = await Invoice.findByPk(id);
+    if (!invoice || invoice.isDeleted) {
+      return res.status(404).json({
+        success: false,
+        message: "Invoice not found",
+      });
+    }
+
+    // Check if invoice is locked or past 72h
+    const isSubmitted =
+      invoice.status === "posted" ||
+      invoice.status === "submitted" ||
+      Boolean(invoice.fbr_invoice_number);
+
+    if (invoice.isLocked) {
+      return res.status(403).json({
+        success: false,
+        message: "Invoice is locked. 72 hours have passed since submission.",
+      });
+    }
+
+    if (isSubmitted) {
+      const effectiveDateStr =
+        invoice.submittedDate ||
+        invoice.created_at ||
+        invoice.createdAt ||
+        invoice.updated_at;
+
+      if (effectiveDateStr) {
+        const submittedTime = new Date(effectiveDateStr).getTime();
+        const hoursDiff = (Date.now() - submittedTime) / (1000 * 60 * 60);
+        if (hoursDiff >= 72) {
+          await invoice.update({ isLocked: true });
+          return res.status(403).json({
+            success: false,
+            message: "Invoice operation is locked as 72 hours have passed since submission.",
+          });
+        }
+      }
+    }
+
+    const email = req.user?.email;
+    if (!email) {
+      return res.status(400).json({
+        success: false,
+        message: "Logged-in user email not found",
+      });
+    }
+
+    // Generate random 6-digit OTP code
+    const otpCode = Math.floor(100000 + Math.random() * 900000).toString();
+
+    // Mark previous unused codes as used for this email
+    await ResetCode.update(
+      { is_used: true },
+      { where: { email, is_used: false } }
+    );
+
+    // Create new OTP record valid for 10 minutes
+    await ResetCode.create({
+      email,
+      code: otpCode,
+      expires_at: new Date(Date.now() + 10 * 60 * 1000),
+      is_used: false,
+    });
+
+    const displayNum = invoice.fbr_invoice_number || invoice.invoice_number || "";
+
+    console.log(`🔑 [OTP DEBUG] Generated 6-Digit OTP Code for ${email} (${action}): ${otpCode}`);
+
+    // Send email via Nodemailer (catch error gracefully for local dev / testing)
+    try {
+      await sendActionOtpEmail(email, otpCode, action, displayNum);
+    } catch (emailErr) {
+      console.error(`⚠️ Email dispatch failed (${emailErr.message}), but OTP was saved and logged to console: ${otpCode}`);
+    }
+
+    const [localPart, domain] = email.split("@");
+    const maskedEmail =
+      localPart.length > 2
+        ? `${localPart[0]}***${localPart[localPart.length - 1]}@${domain}`
+        : `${localPart[0]}***@${domain}`;
+
+    return res.status(200).json({
+      success: true,
+      message: `6-digit OTP code sent successfully to ${maskedEmail}`,
+      maskedEmail,
+      expiresInMinutes: 10,
+    });
+  } catch (error) {
+    console.error("Error sending invoice action OTP:", error);
+    return res.status(500).json({
+      success: false,
+      message: error.message || "Failed to send OTP code",
+    });
+  }
+};
+
+// Verify 6-digit OTP code for invoice Edit/Delete action
+export const verifyInvoiceActionOtp = async (req, res) => {
+  try {
+    const { code } = req.body;
+    const email = req.user?.email;
+
+    if (!code || !String(code).trim()) {
+      return res.status(400).json({
+        success: false,
+        message: "OTP code is required",
+      });
+    }
+
+    if (!email) {
+      return res.status(400).json({
+        success: false,
+        message: "Logged-in user email not found",
+      });
+    }
+
+    const cleanCode = String(code).trim();
+
+    const validRecord = await ResetCode.findOne({
+      where: {
+        email,
+        code: cleanCode,
+        is_used: false,
+        expires_at: { [Op.gt]: new Date() },
+      },
+    });
+
+    if (!validRecord) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid or expired OTP code. Please request a new OTP.",
+      });
+    }
+
+    // Mark code as used
+    await validRecord.update({ is_used: true });
+
+    return res.status(200).json({
+      success: true,
+      message: "OTP verified successfully!",
+      verified: true,
+    });
+  } catch (error) {
+    console.error("Error verifying invoice action OTP:", error);
+    return res.status(500).json({
+      success: false,
+      message: error.message || "Failed to verify OTP code",
+    });
+  }
+};
+
+// Get invoice action logs (edit and delete logs) with filters
+export const getInvoiceActionLogs = async (req, res) => {
+  try {
+    const { InvoiceActionLog, InvoiceActionItem } = req.tenantModels;
+
+    if (!InvoiceActionLog) {
+      return res.status(200).json({
+        success: true,
+        data: {
+          logs: [],
+          pagination: { current_page: 1, total_pages: 1, total_records: 0, records_per_page: 10 },
+        },
+      });
+    }
+
+    const {
+      page = 1,
+      limit = 10,
+      start_date,
+      end_date,
+      action_type,
+      search,
+      sort_by = "created_at",
+      sort_order = "DESC",
+    } = req.query;
+
+    const pageNumber = parseInt(page, 10) || 1;
+    const limitNumber = parseInt(limit, 10) || 10;
+    const offset = (pageNumber - 1) * limitNumber;
+
+    const whereClause = { isDeleted: false };
+
+    // Action type filter (DELETE, EDIT, or All)
+    if (action_type && action_type !== "All") {
+      whereClause.action_type = action_type.toUpperCase();
+    }
+
+    // Date range filter on action_date / created_at
+    if (start_date && end_date) {
+      whereClause[Op.or] = [
+        {
+          action_date: {
+            [Op.between]: [`${start_date} 00:00:00`, `${end_date} 23:59:59`],
+          },
+        },
+        {
+          created_at: {
+            [Op.between]: [new Date(`${start_date}T00:00:00`), new Date(`${end_date}T23:59:59`)],
+          },
+        },
+      ];
+    }
+
+    // Search filter
+    if (search && search.trim()) {
+      const searchPattern = `%${search.trim()}%`;
+      whereClause[Op.or] = [
+        { invoice_number: { [Op.like]: searchPattern } },
+        { fbr_invoice_number: { [Op.like]: searchPattern } },
+        { system_invoice_id: { [Op.like]: searchPattern } },
+        { buyer_name: { [Op.like]: searchPattern } },
+        { performed_by_email: { [Op.like]: searchPattern } },
+        { invoice_snapshot: { [Op.like]: searchPattern } },
+      ];
+    }
+
+    const { count, rows } = await InvoiceActionLog.findAndCountAll({
+      where: whereClause,
+      include: [
+        {
+          model: InvoiceActionItem,
+          required: false,
+        },
+      ],
+      distinct: true,
+      ...(limitNumber < 999999 && { limit: limitNumber }),
+      ...(limitNumber < 999999 && { offset: offset }),
+      order: [[sort_by, sort_order.toUpperCase()]],
+    });
+
+    const transformedLogs = rows.map((log) => {
+      const plainLog = log.get({ plain: true });
+      let parsedInvoice = null;
+      let parsedItems = plainLog.InvoiceActionItems || [];
+
+      try {
+        if (plainLog.invoice_snapshot) {
+          parsedInvoice = JSON.parse(plainLog.invoice_snapshot);
+        }
+      } catch (e) {}
+
+      try {
+        if (plainLog.items_snapshot && (!parsedItems || parsedItems.length === 0)) {
+          parsedItems = JSON.parse(plainLog.items_snapshot);
+        }
+      } catch (e) {}
+
+      return {
+        id: plainLog.id,
+        original_invoice_id: plainLog.original_invoice_id,
+        action_type: plainLog.action_type,
+        invoice_number: plainLog.fbr_invoice_number || plainLog.invoice_number,
+        fbr_invoice_number: plainLog.fbr_invoice_number,
+        system_invoice_id: plainLog.system_invoice_id,
+        status: plainLog.status,
+        buyer_name: plainLog.buyer_name,
+        buyer_ntn: plainLog.buyer_ntn,
+        total_amount: plainLog.total_amount,
+        total_items: plainLog.total_items || parsedItems.length,
+        performed_by_id: plainLog.performed_by_id,
+        performed_by_email: plainLog.performed_by_email,
+        performed_by_name: plainLog.performed_by_name,
+        action_date: plainLog.action_date || plainLog.created_at,
+        created_at: plainLog.created_at,
+        items: parsedItems,
+        invoice_snapshot: parsedInvoice,
+      };
+    });
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        logs: transformedLogs,
+        pagination: {
+          current_page: limitNumber >= 999999 ? 1 : pageNumber,
+          total_pages: limitNumber >= 999999 ? 1 : Math.ceil(count / limitNumber),
+          total_records: count,
+          records_per_page: limitNumber >= 999999 ? count : limitNumber,
+        },
+      },
+    });
+  } catch (error) {
+    console.error("Error fetching invoice action logs:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Error retrieving invoice action logs",
+      error: error.message,
+    });
+  }
+};
+
+// Restore invoice and items from action log entry
+export const restoreInvoiceFromActionLog = async (req, res) => {
+  try {
+    const { InvoiceActionLog, InvoiceActionItem, Invoice, InvoiceItem } = req.tenantModels;
+    const { logId } = req.params;
+
+    const actionLog = await InvoiceActionLog.findByPk(logId, {
+      include: [{ model: InvoiceActionItem, required: false }],
+    });
+
+    if (!actionLog) {
+      return res.status(404).json({
+        success: false,
+        message: "Action log entry not found",
+      });
+    }
+
+    if (actionLog.action_type !== "DELETE") {
+      return res.status(400).json({
+        success: false,
+        message: "Only deleted invoice logs can be restored",
+      });
+    }
+
+    let invoiceData = null;
+    let itemsData = actionLog.InvoiceActionItems || [];
+
+    try {
+      if (actionLog.invoice_snapshot) {
+        invoiceData = JSON.parse(actionLog.invoice_snapshot);
+      }
+    } catch (e) {}
+
+    try {
+      if (actionLog.items_snapshot && (!itemsData || itemsData.length === 0)) {
+        itemsData = JSON.parse(actionLog.items_snapshot);
+      }
+    } catch (e) {}
+
+    if (!invoiceData) {
+      invoiceData = {
+        id: actionLog.original_invoice_id,
+        invoice_number: actionLog.invoice_number,
+        fbr_invoice_number: actionLog.fbr_invoice_number,
+        system_invoice_id: actionLog.system_invoice_id,
+        status: actionLog.status || "posted",
+        buyerBusinessName: actionLog.buyer_name,
+        buyerNTNCNIC: actionLog.buyer_ntn,
+        totalAmount: actionLog.total_amount,
+      };
+    }
+
+    // Check if an active (non-deleted) invoice with the same companyInvoiceRefNo or system_invoice_id already exists in database
+    const compRefNo = invoiceData.companyInvoiceRefNo || invoiceData.invoiceRefNo || invoiceData.internal_invoice_no;
+    const checkConditions = [];
+    if (compRefNo && String(compRefNo).trim()) {
+      checkConditions.push({ companyInvoiceRefNo: compRefNo.trim() });
+    }
+    if (invoiceData.system_invoice_id) {
+      checkConditions.push({ system_invoice_id: invoiceData.system_invoice_id });
+    }
+
+    if (checkConditions.length > 0) {
+      const activeDuplicate = await Invoice.findOne({
+        where: {
+          isDeleted: false,
+          [Op.or]: checkConditions,
+        },
+      });
+
+      if (activeDuplicate) {
+        return res.status(400).json({
+          success: false,
+          message: `Cannot restore invoice: An active invoice with Company Invoice Ref # '${compRefNo || activeDuplicate.companyInvoiceRefNo || activeDuplicate.system_invoice_id}' already exists in the database.`,
+        });
+      }
+    }
+
+    // Perform restoration in transaction
+    await req.tenantDb.transaction(async (t) => {
+      // Check if invoice already exists in `invoices` table
+      let existingInvoice = null;
+      if (actionLog.original_invoice_id) {
+        existingInvoice = await Invoice.findByPk(actionLog.original_invoice_id, { transaction: t });
+      }
+
+      if (!existingInvoice && actionLog.system_invoice_id) {
+        existingInvoice = await Invoice.findOne({
+          where: { system_invoice_id: actionLog.system_invoice_id },
+          transaction: t,
+        });
+      }
+
+      let restoredInvoiceId;
+
+      if (existingInvoice) {
+        // Un-delete if present
+        await existingInvoice.update(
+          {
+            isDeleted: false,
+            status: invoiceData.status || "posted",
+          },
+          { transaction: t }
+        );
+        restoredInvoiceId = existingInvoice.id;
+
+        // Restore soft-deleted items if any
+        await InvoiceItem.update(
+          { isDeleted: false },
+          { where: { invoice_id: restoredInvoiceId }, transaction: t }
+        );
+      } else {
+        // Re-create invoice row from snapshot
+        const { id, created_at, updated_at, createdAt, updatedAt, ...cleanInvoiceData } = invoiceData;
+        cleanInvoiceData.isDeleted = false;
+        if (!cleanInvoiceData.status) cleanInvoiceData.status = "posted";
+
+        const newInvoice = await Invoice.create(cleanInvoiceData, { transaction: t });
+        restoredInvoiceId = newInvoice.id;
+      }
+
+      // Ensure all items are in `invoice_items` table
+      if (itemsData && itemsData.length > 0) {
+        for (const item of itemsData) {
+          const itemName = item.item_name || item.name || item.product_name || "Restored Item";
+          const hsCode = item.hs_code || item.hsCode || "";
+          const desc = item.product_description || item.productDescription || "";
+          const qty = parseFloat(item.quantity) || 1;
+          const uom = item.uom || item.uoM || "";
+          const rate = parseFloat(item.rate) || 0;
+          const unitPrice = parseFloat(item.unit_price || item.unitPrice) || 0;
+          const totalVal = parseFloat(item.total_values || item.totalValues) || 0;
+          const valueExclSt = parseFloat(item.value_sales_excluding_st || item.valueSalesExcludingST) || 0;
+          const salesTax = parseFloat(item.sales_tax || item.salesTaxApplicable) || 0;
+          const stWithheld = parseFloat(item.sales_tax_withheld_at_source || item.salesTaxWithheldAtSource) || 0;
+          const extraTax = parseFloat(item.extra_tax || item.extraTax) || 0;
+          const furtherTax = parseFloat(item.further_tax || item.furtherTax) || 0;
+          const fedPayable = parseFloat(item.fed_payable || item.fedPayable) || 0;
+          const advanceTax = parseFloat(item.advance_income_tax || item.advanceIncomeTax) || 0;
+          const discount = parseFloat(item.discount) || 0;
+          const sroSched = item.sro_schedule_no || item.sroScheduleNo || "";
+          const sroSerial = item.sro_item_serial_no || item.sroItemSerialNo || "";
+          const saleType = item.sale_type || item.saleType || "";
+          const blUom = item.bill_of_lading_uom || item.billOfLadingUoM || "";
+
+          // Check if item exists
+          let existingItem = null;
+          if (item.original_item_id || item.id) {
+            existingItem = await InvoiceItem.findByPk(item.original_item_id || item.id, { transaction: t });
+          }
+
+          if (existingItem) {
+            await existingItem.update({ isDeleted: false, invoice_id: restoredInvoiceId }, { transaction: t });
+          } else {
+            await InvoiceItem.create(
+              {
+                invoice_id: restoredInvoiceId,
+                name: itemName,
+                hsCode: hsCode,
+                productDescription: desc,
+                quantity: qty,
+                uoM: uom,
+                rate: rate,
+                unitPrice: unitPrice,
+                valueSalesExcludingST: valueExclSt,
+                totalValues: totalVal,
+                salesTaxApplicable: salesTax,
+                salesTaxWithheldAtSource: stWithheld,
+                extraTax: extraTax,
+                furtherTax: furtherTax,
+                fedPayable: fedPayable,
+                advanceIncomeTax: advanceTax,
+                discount: discount,
+                sroScheduleNo: sroSched,
+                sroItemSerialNo: sroSerial,
+                saleType: saleType,
+                billOfLadingUoM: blUom,
+                isDeleted: false,
+              },
+              { transaction: t }
+            );
+          }
+        }
+      }
+
+      // Mark the action log entry as isDeleted = true (so it removes from deleted logs list)
+      await actionLog.update({ isDeleted: true }, { transaction: t });
+    });
+
+    console.log(`✅ [Restore] Successfully restored invoice from Action Log ID ${logId}`);
+    return res.status(200).json({
+      success: true,
+      message: "Invoice and its items restored successfully!",
+    });
+  } catch (error) {
+    console.error("Error restoring invoice from action log:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Failed to restore invoice",
       error: error.message,
     });
   }
@@ -3129,6 +3831,36 @@ export const updateInvoice = async (req, res) => {
       });
     }
 
+    // Check 72-hour / isLocked lock status for updating
+    const isSubmitted = invoice.status === "posted" || invoice.status === "submitted" || Boolean(invoice.fbr_invoice_number);
+
+    if (invoice.isLocked) {
+      return res.status(403).json({
+        success: false,
+        message: "Invoice is locked. Editing is not allowed after 72 hours from submission.",
+      });
+    }
+
+    if (isSubmitted) {
+      const effectiveDateStr =
+        invoice.submittedDate ||
+        invoice.created_at ||
+        invoice.createdAt ||
+        invoice.updated_at;
+
+      if (effectiveDateStr) {
+        const submittedTime = new Date(effectiveDateStr).getTime();
+        const hoursDiff = (Date.now() - submittedTime) / (1000 * 60 * 60);
+        if (hoursDiff >= 72) {
+          await invoice.update({ isLocked: true });
+          return res.status(403).json({
+            success: false,
+            message: "Invoice editing is locked as 72 hours have passed since submission.",
+          });
+        }
+      }
+    }
+
     // Get old invoice items for backup
     const oldInvoiceItems = await req.tenantModels.InvoiceItem.findAll({
       where: { invoice_id: invoice.id },
@@ -3199,8 +3931,40 @@ export const updateInvoice = async (req, res) => {
       updateData.sourceInvoiceNo = await generateUniqueSourceInvoiceNo(Invoice);
     }
 
-    // Update the invoice
-    await invoice.update(updateData);
+    // Update the invoice and items
+    if (updateData.items && Array.isArray(updateData.items)) {
+      const { items, ...headerData } = updateData;
+      await invoice.update(headerData);
+
+      // Re-create items
+      await req.tenantModels.InvoiceItem.destroy({ where: { invoice_id: invoice.id } });
+      const newItems = items.map((item) => ({
+        invoice_id: invoice.id,
+        name: item.name || item.product_name || item.productDescription || "Item",
+        hsCode: item.hsCode || "",
+        productDescription: item.productDescription || item.name || "",
+        quantity: parseFloat(item.quantity) || 1,
+        uoM: item.uoM || item.uom || "",
+        rate: parseFloat(item.rate) || 0,
+        unitPrice: parseFloat(item.unitPrice || item.unit_price) || 0,
+        valueSalesExcludingST: parseFloat(item.valueSalesExcludingST || item.value_sales_excluding_st) || 0,
+        totalValues: parseFloat(item.totalValues || item.total_values) || 0,
+        salesTaxApplicable: parseFloat(item.salesTaxApplicable || item.sales_tax) || 0,
+        salesTaxWithheldAtSource: parseFloat(item.salesTaxWithheldAtSource || item.sales_tax_withheld_at_source) || 0,
+        extraTax: parseFloat(item.extraTax || item.extra_tax) || 0,
+        furtherTax: parseFloat(item.furtherTax || item.further_tax) || 0,
+        sroScheduleNo: item.sroScheduleNo || item.sro_schedule_no || "",
+        fedPayable: parseFloat(item.fedPayable || item.fed_payable) || 0,
+        advanceIncomeTax: parseFloat(item.advanceIncomeTax || item.advance_income_tax) || 0,
+        discount: parseFloat(item.discount) || 0,
+        saleType: item.saleType || item.sale_type || "",
+        sroItemSerialNo: item.sroItemSerialNo || item.sro_item_serial_no || "",
+        billOfLadingUoM: item.billOfLadingUoM || item.bill_of_lading_uom || "",
+      }));
+      await req.tenantModels.InvoiceItem.bulkCreate(newItems);
+    } else {
+      await invoice.update(updateData);
+    }
 
     // Reload the invoice to get the updated values
     await invoice.reload();
@@ -3307,6 +4071,17 @@ export const updateInvoice = async (req, res) => {
       },
     );
 
+    // Record action log if this is a posted/submitted invoice
+    if (isSubmitted) {
+      await recordInvoiceActionLog({
+        tenantModels: req.tenantModels,
+        invoice,
+        invoiceItems: newInvoiceItems,
+        actionType: "EDIT",
+        user: req.user || {},
+      });
+    }
+
     res.status(200).json({
       success: true,
 
@@ -3343,6 +4118,67 @@ export const deleteInvoice = async (req, res) => {
 
         message: "Invoice not found",
       });
+    }
+
+    // Check 72-hour / isLocked lock status for deleting
+    const isSubmitted = invoice.status === "posted" || invoice.status === "submitted" || Boolean(invoice.fbr_invoice_number);
+
+    if (invoice.isLocked) {
+      return res.status(403).json({
+        success: false,
+        message: "Invoice is locked. Deletion is not allowed after 72 hours from submission.",
+      });
+    }
+
+    if (isSubmitted) {
+      const effectiveDateStr =
+        invoice.submittedDate ||
+        invoice.created_at ||
+        invoice.createdAt ||
+        invoice.updated_at;
+
+      if (effectiveDateStr) {
+        const submittedTime = new Date(effectiveDateStr).getTime();
+        const hoursDiff = (Date.now() - submittedTime) / (1000 * 60 * 60);
+        if (hoursDiff >= 72) {
+          await invoice.update({ isLocked: true });
+          return res.status(403).json({
+            success: false,
+            message: "Invoice deletion is locked as 72 hours have passed since submission.",
+          });
+        }
+      }
+
+      // Check OTP requirement for deleting a posted invoice
+      const { otpCode } = req.body;
+      if (!otpCode) {
+        return res.status(400).json({
+          success: false,
+          message: "OTP verification required to delete a posted invoice",
+          requiresOtp: true,
+        });
+      }
+
+      const email = req.user?.email;
+      const validRecord = await ResetCode.findOne({
+        where: {
+          email,
+          code: String(otpCode).trim(),
+          expires_at: { [Op.gt]: new Date() },
+        },
+        order: [["updated_at", "DESC"]],
+      });
+
+      if (!validRecord) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid or expired OTP code for deletion",
+        });
+      }
+
+      if (!validRecord.is_used) {
+        await validRecord.update({ is_used: true });
+      }
     }
 
     // Get invoice items before deletion
@@ -3410,16 +4246,35 @@ export const deleteInvoice = async (req, res) => {
       })),
     };
 
-    // Soft delete invoice items
-    await req.tenantModels.InvoiceItem.update(
-      { isDeleted: true },
-      {
-        where: { invoice_id: invoice.id },
-      },
-    );
+    // Record action log and delete invoice from database
+    if (isSubmitted) {
+      // 1. Record action log in invoice_action_logs and invoice_action_items
+      await recordInvoiceActionLog({
+        tenantModels: req.tenantModels,
+        invoice,
+        invoiceItems,
+        actionType: "DELETE",
+        user: req.user || {},
+      });
 
-    // Soft delete the invoice
-    await invoice.update({ isDeleted: true });
+      // 2. Permanently delete invoice items and invoice from database
+      await req.tenantModels.InvoiceItem.destroy({
+        where: { invoice_id: invoice.id },
+      });
+
+      await invoice.destroy();
+      console.log(`🗑️ [HardDelete] Permanently deleted posted invoice ID ${invoice.id} and its items from database.`);
+    } else {
+      // Soft delete for unposted / draft invoices
+      await req.tenantModels.InvoiceItem.update(
+        { isDeleted: true },
+        {
+          where: { invoice_id: invoice.id },
+        },
+      );
+
+      await invoice.update({ isDeleted: true });
+    }
 
     // Check if this is an automatic deletion during FBR submission
     // This happens when a saved invoice is deleted right after submitting to FBR
@@ -4260,6 +5115,8 @@ export const submitSavedInvoice = async (req, res) => {
 
     const updateData = {
       status: "posted",
+      submittedDate: getCurrentLocalDateTimeString(),
+      isLocked: false,
 
       fbr_invoice_number: fbrInvoiceNumber,
     };
@@ -6601,8 +7458,14 @@ export const submitInvoiceDataController = async (req, res) => {
         ...invoiceData,
       };
 
+      const submittedDate = getCurrentLocalDateTimeString();
       if (invoiceBackup) {
-        // If we found the real invoice, use its data as base
+        // If we found the real invoice, update submission timestamp and lock status
+        await invoiceBackup.update({
+          submittedDate: submittedDate,
+          isLocked: false,
+          status: "posted",
+        });
         Object.assign(mockInvoice, invoiceBackup.toJSON());
       }
 
@@ -6633,6 +7496,8 @@ export const submitInvoiceDataController = async (req, res) => {
 
       message: "Invoice data submitted successfully",
 
+      submittedDate: getCurrentLocalDateTimeString(),
+      isLocked: false,
       data: submissionResult,
     });
   } catch (error) {

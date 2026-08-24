@@ -135,6 +135,15 @@ export const createInvoiceModel = (sequelize) => {
         type: DataTypes.STRING(255),
         allowNull: true,
       },
+      submittedDate: {
+        type: DataTypes.DATE,
+        allowNull: true,
+      },
+      isLocked: {
+        type: DataTypes.BOOLEAN,
+        allowNull: false,
+        defaultValue: false,
+      },
     },
     {
       tableName: "invoices",

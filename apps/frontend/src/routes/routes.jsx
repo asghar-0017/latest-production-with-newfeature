@@ -14,6 +14,7 @@ import PermissionRoute from "../component/PermissionRoute";
 import CreateInvoice from "../pages/createInvoiceForm";
 import TenantDashboard from "../component/TenantDashboard";
 import YourInvoices from "../pages/YourInvoices";
+import InvoiceActionLogs from "../pages/InvoiceActionLogs";
 import EmailVerification from "../pages/EmailVerification";
 import OTP from "../pages/OTP";
 import ResetPassword from "../pages/ResetPassword";
@@ -81,6 +82,14 @@ const AppRouter = () => {
                   element={
                     <PermissionRoute permission="invoice.view">
                       <YourInvoices />
+                    </PermissionRoute>
+                  } 
+                />
+                <Route 
+                  path="invoice-action-logs" 
+                  element={
+                    <PermissionRoute permission="invoice.view">
+                      <InvoiceActionLogs />
                     </PermissionRoute>
                   } 
                 />

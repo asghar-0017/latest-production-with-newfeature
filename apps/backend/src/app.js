@@ -26,6 +26,7 @@ import invoiceRoutes, { publicInvoiceRoutes } from "./routes/invoiceRoutes.js";
 import invoiceBackupRoutes from "./routes/invoiceBackupRoutes.js";
 import hsCodeRoutes from "./routes/hsCodeRoutes.js";
 import performanceRoutes from "./routes/performanceRoutes.js";
+import InvoiceLockCronService from "./service/InvoiceLockCronService.js";
 
 dotenv.config({ path: "./.env" });
 
@@ -176,6 +177,9 @@ const startServer = async () => {
       console.log("🚀 Server is running on port", port);
       console.log("📋 MySQL Multi-Tenant System Ready!");
       console.log("🔗 API Endpoints:");
+
+      // Start invoice lock cron scheduler
+      InvoiceLockCronService.start();
     });
   } catch (error) {
     console.log("❌ Error starting server", error);

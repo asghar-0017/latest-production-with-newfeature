@@ -127,6 +127,7 @@ export default function Sidebar({ onLogout }) {
     { name: "Dashboard", href: "/dashboard", icon: <RiHome2Fill />, permission: "dashboard.view" },
     { name: "Create Invoice", href: "/create-invoice", icon: <IoIosCreate />, permission: "invoice.create" },
     { name: "Invoice List", href: "/your-invoices", icon: <BsFileTextFill />, permission: "invoice.view" },
+    { name: "Invoice Action Logs", href: "/invoice-action-logs", icon: <FaClipboardList />, permission: "invoice.view" },
     { name: "Buyers", href: "/buyers", icon: <FaWallet />, permission: "buyer.view" },
     { name: "Products", href: "/products", icon: <InboxIcon />, permission: "product.view" },
     { name: "User Management", href: "/user-management", icon: <FaUsers />, permission: "read_user" },

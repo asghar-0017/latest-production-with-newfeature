@@ -43,6 +43,7 @@ import hsCodeCache from "../utils/hsCodeCache";
 
 import { useNavigate } from "react-router-dom";
 import Swal from "sweetalert2";
+import InvoiceOTPModal from "./InvoiceOTPModal";
 import { toast } from "react-toastify";
 import { showError, showErrorFromResponse } from "../utils/errorHandler.jsx";
 
@@ -61,6 +62,11 @@ export default function BasicTable() {
   const [submitLoading, setSubmitLoading] = useState(false);
   const [isSubmitVisible, setIsSubmitVisible] = useState(false);
   const [bulkDeleteLoading, setBulkDeleteLoading] = useState(false);
+
+  // OTP Modal state for posted invoice edit/delete
+  const [otpModalOpen, setOtpModalOpen] = useState(false);
+  const [otpActionInvoice, setOtpActionInvoice] = useState(null);
+  const [otpActionType, setOtpActionType] = useState("edit");
 
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
@@ -164,6 +170,43 @@ export default function BasicTable() {
       default:
         return "Unknown";
     }
+  };
+
+  // Helper function to check if invoice is locked from Edit/Delete (72h limit)
+  const isInvoiceLocked = (invoice) => {
+    if (!invoice) return true;
+
+    // 1. Explicit DB flag
+    if (invoice.isLocked) return true;
+
+    // 2. Check if invoice is posted or submitted
+    const isSubmitted =
+      invoice.status === "posted" ||
+      invoice.status === "submitted" ||
+      Boolean(invoice.fbr_invoice_number);
+
+    if (!isSubmitted) {
+      // Draft or saved invoices are unlocked
+      return false;
+    }
+
+    // 3. Fallback timestamp if submittedDate is null
+    const effectiveDate =
+      invoice.submittedDate ||
+      invoice.created_at ||
+      invoice.createdAt ||
+      invoice.updated_at;
+
+    if (!effectiveDate) {
+      return false;
+    }
+
+    // 4. Check if 72 hours have elapsed
+    const submittedTime = new Date(effectiveDate).getTime();
+    if (isNaN(submittedTime)) return false;
+
+    const diffInHours = (Date.now() - submittedTime) / (1000 * 60 * 60);
+    return diffInHours >= 72;
   };
 
   // Debounce search input
@@ -367,32 +410,44 @@ export default function BasicTable() {
         return;
       }
 
-      const response = await api.get(
-        `/tenant/${selectedTenant.tenant_id}/invoices/${invoice.id}`,
-      );
+      const isSubmitted =
+        invoice.status === "posted" ||
+        invoice.status === "submitted" ||
+        Boolean(invoice.fbr_invoice_number);
 
-      if (response.data.success) {
-        setSelectedInvoice(response.data.data);
-
-        if (invoice.status === "saved" || invoice.status === "draft") {
-          // For saved and draft invoices, navigate to create form with data
-          localStorage.setItem(
-            "editInvoiceData",
-            JSON.stringify(response.data.data),
-          );
-          navigate("/create-invoice");
-        }
-      } else {
-        console.error("Failed to fetch invoice:", response.data.message);
-        await showError({
-          title: "Error",
-          message: "Failed to fetch invoice details",
-          type: "error",
-        });
+      if (isSubmitted) {
+        setOtpActionInvoice(invoice);
+        setOtpActionType("edit");
+        setOtpModalOpen(true);
+        return;
       }
+
+      await executeEditInvoice(invoice);
     } catch (error) {
       console.error("Error fetching invoice data:", error);
       await showErrorFromResponse(error);
+    }
+  };
+
+  const executeEditInvoice = async (invoice) => {
+    const response = await api.get(
+      `/tenant/${selectedTenant.tenant_id}/invoices/${invoice.id}`,
+    );
+
+    if (response.data.success) {
+      setSelectedInvoice(response.data.data);
+      localStorage.setItem(
+        "editInvoiceData",
+        JSON.stringify(response.data.data),
+      );
+      navigate("/create-invoice");
+    } else {
+      console.error("Failed to fetch invoice:", response.data.message);
+      await showError({
+        title: "Error",
+        message: "Failed to fetch invoice details",
+        type: "error",
+      });
     }
   };
 
@@ -493,6 +548,22 @@ export default function BasicTable() {
   };
 
   const handleDeleteClick = async (invoice) => {
+    const isSubmitted =
+      invoice.status === "posted" ||
+      invoice.status === "submitted" ||
+      Boolean(invoice.fbr_invoice_number);
+
+    if (isSubmitted) {
+      setOtpActionInvoice(invoice);
+      setOtpActionType("delete");
+      setOtpModalOpen(true);
+      return;
+    }
+
+    await executeDeleteInvoice(invoice);
+  };
+
+  const executeDeleteInvoice = async (invoice, otpCode = null) => {
     const result = await Swal.fire({
       title: "Are you sure you want to delete this invoice?",
       text: "You can recover it later from Audit Management.",
@@ -518,6 +589,7 @@ export default function BasicTable() {
 
         const response = await api.delete(
           `/tenant/${selectedTenant.tenant_id}/invoices/${invoice.id}`,
+          { data: { otpCode } }
         );
 
         if (response.data.success) {
@@ -526,13 +598,12 @@ export default function BasicTable() {
             "Invoice has been deleted successfully.",
             "success",
           );
-          // Refresh the invoice list
           getMyInvoices();
         } else {
           console.error("Failed to delete invoice:", response.data.message);
           await showError({
             title: "Error",
-            message: "Failed to delete invoice",
+            message: response.data.message || "Failed to delete invoice",
             type: "error",
           });
         }
@@ -541,6 +612,18 @@ export default function BasicTable() {
         await showErrorFromResponse(error);
       }
     }
+  };
+
+  const handleOtpVerifySuccess = async (otpCode) => {
+    setOtpModalOpen(false);
+    if (!otpActionInvoice) return;
+
+    if (otpActionType === "edit") {
+      await executeEditInvoice(otpActionInvoice);
+    } else if (otpActionType === "delete") {
+      await executeDeleteInvoice(otpActionInvoice, otpCode);
+    }
+    setOtpActionInvoice(null);
   };
 
   // Handle Save and Validate for selected invoices
@@ -1404,14 +1487,14 @@ export default function BasicTable() {
       );
 
       const nonDeletable = selectedInvoiceDetails.filter(
-        (inv) => inv.status !== "draft" && inv.status !== "saved",
+        (inv) => isInvoiceLocked(inv),
       );
 
       if (nonDeletable.length > 0) {
         Swal.fire({
           icon: "warning",
           title: "Some invoices cannot be deleted",
-          text: "Only Draft or Saved invoices can be deleted. Please adjust your selection.",
+          text: "Locked invoices or invoices submitted over 72 hours ago cannot be deleted. Please adjust your selection.",
           confirmButtonColor: "#ff9800",
         });
         return;
@@ -2469,59 +2552,58 @@ export default function BasicTable() {
                                 <VisibilityIcon fontSize="small" />
                               </Button>
                             </Tooltip>
-                            {(row.status === "draft" ||
-                              row.status === "saved") && (
-                                <>
-                                  <PermissionGate permission="invoice.update">
-                                    <Tooltip
-                                      title={`Edit ${row.status === "draft" ? "Draft" : "Saved"} Invoice`}
+                            {!isInvoiceLocked(row) && (
+                              <>
+                                <PermissionGate permission="invoice.update">
+                                  <Tooltip
+                                    title={`Edit ${row.status === "posted" ? "Posted" : row.status === "draft" ? "Draft" : "Saved"} Invoice`}
+                                  >
+                                    <Button
+                                      variant="outlined"
+                                      color="warning"
+                                      size="small"
+                                      onClick={() => handleEditInvoice(row)}
+                                      sx={{
+                                        minWidth: "32px",
+                                        width: "32px",
+                                        height: "32px",
+                                        p: 0,
+                                        "&:hover": {
+                                          backgroundColor: "warning.main",
+                                          color: "warning.contrastText",
+                                          borderColor: "warning.main",
+                                        },
+                                      }}
                                     >
-                                      <Button
-                                        variant="outlined"
-                                        color="warning"
-                                        size="small"
-                                        onClick={() => handleEditInvoice(row)}
-                                        sx={{
-                                          minWidth: "32px",
-                                          width: "32px",
-                                          height: "32px",
-                                          p: 0,
-                                          "&:hover": {
-                                            backgroundColor: "warning.main",
-                                            color: "warning.contrastText",
-                                            borderColor: "warning.main",
-                                          },
-                                        }}
-                                      >
-                                        <EditIcon fontSize="small" />
-                                      </Button>
-                                    </Tooltip>
-                                  </PermissionGate>
-                                  <PermissionGate permission="invoice.delete">
-                                    <Tooltip title="Delete Invoice">
-                                      <Button
-                                        variant="outlined"
-                                        color="error"
-                                        size="small"
-                                        onClick={() => handleDeleteClick(row)}
-                                        sx={{
-                                          minWidth: "32px",
-                                          width: "32px",
-                                          height: "32px",
-                                          p: 0,
-                                          "&:hover": {
-                                            backgroundColor: "error.main",
-                                            color: "error.contrastText",
-                                            borderColor: "error.main",
-                                          },
-                                        }}
-                                      >
-                                        <DeleteIcon fontSize="small" />
-                                      </Button>
-                                    </Tooltip>
-                                  </PermissionGate>
-                                </>
-                              )}
+                                      <EditIcon fontSize="small" />
+                                    </Button>
+                                  </Tooltip>
+                                </PermissionGate>
+                                <PermissionGate permission="invoice.delete">
+                                  <Tooltip title="Delete Invoice">
+                                    <Button
+                                      variant="outlined"
+                                      color="error"
+                                      size="small"
+                                      onClick={() => handleDeleteClick(row)}
+                                      sx={{
+                                        minWidth: "32px",
+                                        width: "32px",
+                                        height: "32px",
+                                        p: 0,
+                                        "&:hover": {
+                                          backgroundColor: "error.main",
+                                          color: "error.contrastText",
+                                          borderColor: "error.main",
+                                        },
+                                      }}
+                                    >
+                                      <DeleteIcon fontSize="small" />
+                                    </Button>
+                                  </Tooltip>
+                                </PermissionGate>
+                              </>
+                            )}
                           </Box>
                         </TableCell>
                       </TableRow>
@@ -2577,6 +2659,26 @@ export default function BasicTable() {
             onClose={() => setUploaderOpen(false)}
             onUpload={handleBulkUpload}
             selectedTenant={selectedTenant}
+          />
+
+          {/* Invoice OTP Modal for Posted Invoices */}
+          <InvoiceOTPModal
+            open={otpModalOpen}
+            onClose={() => {
+              setOtpModalOpen(false);
+              setOtpActionInvoice(null);
+            }}
+            onVerifySuccess={handleOtpVerifySuccess}
+            actionType={otpActionType}
+            invoiceNumber={
+              otpActionInvoice?.fbr_invoice_number ||
+              otpActionInvoice?.invoiceNumber ||
+              otpActionInvoice?.invoice_number ||
+              ""
+            }
+            invoiceId={otpActionInvoice?.id}
+            tenantId={selectedTenant?.tenant_id}
+            api={api}
           />
         </Box>
       )}

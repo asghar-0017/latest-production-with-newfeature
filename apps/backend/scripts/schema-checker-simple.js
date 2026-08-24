@@ -160,7 +160,11 @@ class SimpleSchemaChecker {
       { table: 'products', column: 'created_by_name', type: 'VARCHAR(255)', allowNull: true },
       { table: 'invoices', column: 'created_by_user_id', type: 'INT', allowNull: true },
       { table: 'invoices', column: 'created_by_email', type: 'VARCHAR(255)', allowNull: true },
-      { table: 'invoices', column: 'created_by_name', type: 'VARCHAR(255)', allowNull: true }
+      { table: 'invoices', column: 'created_by_name', type: 'VARCHAR(255)', allowNull: true },
+      { table: 'invoices', column: 'submittedDate', type: 'DATETIME', allowNull: true },
+      { table: 'invoices', column: 'isLocked', type: 'TINYINT(1)', allowNull: false, defaultValue: 0 },
+      { table: 'Invoice', column: 'submittedDate', type: 'DATETIME', allowNull: true },
+      { table: 'Invoice', column: 'isLocked', type: 'TINYINT(1)', allowNull: false, defaultValue: 0 }
     ];
 
     for (const { table, column, type, allowNull } of commonColumns) {

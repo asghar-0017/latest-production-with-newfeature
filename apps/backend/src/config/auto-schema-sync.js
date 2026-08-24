@@ -356,6 +356,32 @@ class AutoSchemaSync {
       },
       {
         table: "invoices",
+        column: "submittedDate",
+        type: "DATETIME",
+        allowNull: true,
+      },
+      {
+        table: "Invoice",
+        column: "submittedDate",
+        type: "DATETIME",
+        allowNull: true,
+      },
+      {
+        table: "invoices",
+        column: "isLocked",
+        type: "TINYINT(1)",
+        allowNull: false,
+        defaultValue: 0,
+      },
+      {
+        table: "Invoice",
+        column: "isLocked",
+        type: "TINYINT(1)",
+        allowNull: false,
+        defaultValue: 0,
+      },
+      {
+        table: "invoices",
         column: "isDeleted",
         type: "TINYINT(1)",
         allowNull: false,
@@ -681,6 +707,12 @@ class AutoSchemaSync {
             `tenant: ${tenant.seller_business_name}`,
           );
 
+          // Ensure action log tables exist in tenant databases
+          await this.ensureActionLogTablesExist(
+            tenantSequelize,
+            `tenant: ${tenant.seller_business_name}`,
+          );
+
           // Fix invoice_backups nullable constraint if needed
           await this.fixInvoiceBackupNullableConstraint(
             tenantSequelize,
@@ -801,6 +833,88 @@ class AutoSchemaSync {
         if (!error.message.includes("already exists")) {
           this.log(
             `Error creating backup table ${table.name}: ${error.message}`,
+            "warn",
+          );
+        }
+      }
+    }
+  }
+
+  /**
+   * Ensure action log tables exist in tenant databases
+   */
+  async ensureActionLogTablesExist(sequelize, databaseType) {
+    const actionLogTables = [
+      {
+        name: "invoice_action_logs",
+        sql: `
+          CREATE TABLE IF NOT EXISTS \`invoice_action_logs\` (
+            \`id\` int(11) NOT NULL AUTO_INCREMENT,
+            \`original_invoice_id\` int(11) DEFAULT NULL,
+            \`action_type\` varchar(20) NOT NULL COMMENT 'DELETE or EDIT',
+            \`invoice_number\` varchar(255) DEFAULT NULL,
+            \`fbr_invoice_number\` varchar(255) DEFAULT NULL,
+            \`system_invoice_id\` varchar(255) DEFAULT NULL,
+            \`status\` varchar(50) DEFAULT NULL,
+            \`buyer_name\` varchar(255) DEFAULT NULL,
+            \`buyer_ntn\` varchar(100) DEFAULT NULL,
+            \`total_amount\` decimal(15,2) DEFAULT 0.00,
+            \`total_items\` int(11) DEFAULT 0,
+            \`performed_by_id\` int(11) DEFAULT NULL,
+            \`performed_by_email\` varchar(255) DEFAULT NULL,
+            \`performed_by_name\` varchar(255) DEFAULT NULL,
+            \`action_date\` varchar(100) DEFAULT NULL,
+            \`invoice_snapshot\` longtext DEFAULT NULL,
+            \`items_snapshot\` longtext DEFAULT NULL,
+            \`isDeleted\` tinyint(1) DEFAULT 0,
+            \`created_at\` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            \`updated_at\` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+            PRIMARY KEY (\`id\`),
+            KEY \`idx_action_logs_type\` (\`action_type\`),
+            KEY \`idx_action_logs_invoice_no\` (\`invoice_number\`),
+            KEY \`idx_action_logs_fbr_no\` (\`fbr_invoice_number\`),
+            KEY \`idx_action_logs_email\` (\`performed_by_email\`)
+          ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Audit logs for posted invoice actions (Edit & Delete)'
+        `,
+      },
+      {
+        name: "invoice_action_items",
+        sql: `
+          CREATE TABLE IF NOT EXISTS \`invoice_action_items\` (
+            \`id\` int(11) NOT NULL AUTO_INCREMENT,
+            \`action_log_id\` int(11) NOT NULL,
+            \`original_item_id\` int(11) DEFAULT NULL,
+            \`original_invoice_id\` int(11) DEFAULT NULL,
+            \`item_name\` varchar(255) DEFAULT NULL,
+            \`hs_code\` varchar(100) DEFAULT NULL,
+            \`product_description\` text DEFAULT NULL,
+            \`quantity\` decimal(10,2) DEFAULT 0.00,
+            \`rate\` decimal(15,2) DEFAULT 0.00,
+            \`unit_price\` decimal(15,2) DEFAULT 0.00,
+            \`total_values\` decimal(15,2) DEFAULT 0.00,
+            \`sales_tax\` decimal(15,2) DEFAULT 0.00,
+            \`isDeleted\` tinyint(1) DEFAULT 0,
+            \`created_at\` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            \`updated_at\` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+            PRIMARY KEY (\`id\`),
+            KEY \`idx_action_items_log_id\` (\`action_log_id\`)
+          ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Items snapshot for invoice action logs'
+        `,
+      },
+    ];
+
+    for (const table of actionLogTables) {
+      try {
+        const tableExists = await this.tableExists(sequelize, table.name);
+        if (!tableExists) {
+          await sequelize.query(table.sql);
+          this.log(`Created action log table: ${table.name} (${databaseType})`);
+          this.results.tablesCreated++;
+        }
+      } catch (error) {
+        if (!error.message.includes("already exists")) {
+          this.log(
+            `Error creating action log table ${table.name}: ${error.message}`,
             "warn",
           );
         }
