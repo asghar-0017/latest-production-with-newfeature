@@ -2179,7 +2179,7 @@ export default function BasicTable() {
                 elevation={4}
                 sx={{
                   borderRadius: 3,
-                  overflow: "hidden",
+                  overflowX: "auto",
                   boxShadow: 4,
                   position: "relative",
                   opacity: searchLoading ? 0.7 : 1,
@@ -2189,11 +2189,12 @@ export default function BasicTable() {
                 <Table
                   size="small"
                   sx={{
-                    minWidth: 650,
-                    "& .MuiTableCell-root": { py: 1.9, px: 1, fontSize: 12 },
+                    width: "100%",
+                    "& .MuiTableCell-root": { py: 1, px: 0.75, fontSize: 11.5 },
                     "& .MuiTableCell-head": {
                       py: 0.75,
-                      fontSize: 13,
+                      px: 0.75,
+                      fontSize: 12,
                       fontWeight: 700,
                     },
                   }}
@@ -2210,9 +2211,10 @@ export default function BasicTable() {
                           align="center"
                           sx={{
                             fontWeight: "bold",
-                            fontSize: 13,
+                            fontSize: 12,
                             letterSpacing: 0.3,
-                            width: 50,
+                            width: 40,
+                            px: 0.5,
                           }}
                         >
                           <Checkbox
@@ -2256,8 +2258,9 @@ export default function BasicTable() {
                           }
                           sx={{
                             fontWeight: "bold",
-                            fontSize: 13,
-                            letterSpacing: 0.3,
+                            fontSize: 12,
+                            letterSpacing: 0.2,
+                            whiteSpace: "nowrap",
                             cursor:
                               heading === "Company Invoice #" ||
                                 heading === "Invoice Date"
@@ -2338,7 +2341,8 @@ export default function BasicTable() {
                           <TableCell
                             align="center"
                             sx={{
-                              width: 50,
+                              width: 40,
+                              px: 0.5,
                             }}
                           >
                             <Checkbox
@@ -2355,8 +2359,10 @@ export default function BasicTable() {
                           scope="row"
                           sx={{
                             fontWeight: 700,
-                            fontSize: 13,
+                            fontSize: 11.5,
                             color: "#666",
+                            width: 35,
+                            px: 0.5,
                           }}
                         >
                           {rowsPerPage === "All"
@@ -2368,8 +2374,9 @@ export default function BasicTable() {
                           scope="row"
                           sx={{
                             fontWeight: 700,
-                            fontSize: 13,
+                            fontSize: 11.5,
                             color: "#1976d2",
+                            whiteSpace: "nowrap",
                           }}
                         >
                           {row.systemInvoiceId || "N/A"}
@@ -2379,7 +2386,7 @@ export default function BasicTable() {
                           scope="row"
                           sx={{
                             fontWeight: 700,
-                            fontSize: 13,
+                            fontSize: 11.5,
                           }}
                         >
                           <Box
@@ -2389,7 +2396,20 @@ export default function BasicTable() {
                               gap: 0.5,
                             }}
                           >
-                            {row.invoiceNumber}
+                            <Tooltip title={row.invoiceNumber} placement="top">
+                              <Box
+                                component="span"
+                                sx={{
+                                  maxWidth: 120,
+                                  overflow: "hidden",
+                                  textOverflow: "ellipsis",
+                                  whiteSpace: "nowrap",
+                                  display: "inline-block",
+                                }}
+                              >
+                                {row.invoiceNumber}
+                              </Box>
+                            </Tooltip>
                             <Tooltip title="Copy Invoice Number">
                               <Button
                                 variant="text"
@@ -2408,9 +2428,9 @@ export default function BasicTable() {
                                   );
                                 }}
                                 sx={{
-                                  minWidth: "24px",
-                                  width: "24px",
-                                  height: "24px",
+                                  minWidth: "20px",
+                                  width: "20px",
+                                  height: "20px",
                                   p: 0,
                                   color: "#607d8b",
                                   "&:hover": {
@@ -2418,7 +2438,7 @@ export default function BasicTable() {
                                   },
                                 }}
                               >
-                                <ContentCopyIcon fontSize="10px" />
+                                <ContentCopyIcon sx={{ fontSize: "12px" }} />
                               </Button>
                             </Tooltip>
                           </Box>
@@ -2428,16 +2448,29 @@ export default function BasicTable() {
                           scope="row"
                           sx={{ fontWeight: 500 }}
                         >
-                          {row.companyInvoiceRefNo || "N/A"}
+                          <Tooltip title={row.companyInvoiceRefNo || "N/A"} placement="top">
+                            <Box
+                              component="span"
+                              sx={{
+                                maxWidth: 100,
+                                overflow: "hidden",
+                                textOverflow: "ellipsis",
+                                whiteSpace: "nowrap",
+                                display: "inline-block",
+                              }}
+                            >
+                              {row.companyInvoiceRefNo || "N/A"}
+                            </Box>
+                          </Tooltip>
                         </TableCell>
                         <TableCell
                           component="th"
                           scope="row"
-                          sx={{ fontWeight: 500 }}
+                          sx={{ fontWeight: 500, whiteSpace: "nowrap" }}
                         >
                           {formatDate(row.invoiceDate)}
                         </TableCell>
-                        <TableCell align="center" sx={{ fontWeight: 500 }}>
+                        <TableCell align="center" sx={{ fontWeight: 500, whiteSpace: "nowrap" }}>
                           {row.invoiceType || "N/A"}
                         </TableCell>
                         <TableCell align="center">
@@ -2446,11 +2479,24 @@ export default function BasicTable() {
                               fontWeight: 500,
                               display: "flex",
                               alignItems: "center",
-                              gap: 1,
+                              gap: 0.5,
                               justifyContent: "center",
                             }}
                           >
-                            <Box>{row.buyerBusinessName || "N/A"}</Box>
+                            <Tooltip title={row.buyerBusinessName || "N/A"} placement="top">
+                              <Box
+                                component="span"
+                                sx={{
+                                  maxWidth: 120,
+                                  overflow: "hidden",
+                                  textOverflow: "ellipsis",
+                                  whiteSpace: "nowrap",
+                                  display: "inline-block",
+                                }}
+                              >
+                                {row.buyerBusinessName || "N/A"}
+                              </Box>
+                            </Tooltip>
                             <Tooltip
                               title={getStatusText(row.status)}
                               placement="top"
@@ -2460,40 +2506,77 @@ export default function BasicTable() {
                                 component="span"
                                 bgcolor={getStatusColor(row.status)}
                                 sx={{
-                                  width: "10px",
-                                  height: "10px",
+                                  width: "8px",
+                                  height: "8px",
                                   borderRadius: "50%",
                                   display: "inline-block",
+                                  flexShrink: 0,
                                 }}
                               ></Box>
                             </Tooltip>
                           </Box>
                         </TableCell>
-                        <TableCell align="center">
+                        <TableCell align="center" sx={{ whiteSpace: "nowrap" }}>
                           <Box sx={{ fontWeight: 500 }}>
                             {row.buyerNTNCNIC || "N/A"}
                           </Box>
                         </TableCell>
                         <TableCell align="center">
-                          {row.items && row.items.length > 0
-                            ? row.items
-                              .map((item) => item.productDescription || "N/A")
-                              .join(", ")
-                            : "N/A"}
+                          {(() => {
+                            const desc = row.items && row.items.length > 0
+                              ? row.items.map((item) => item.productDescription || "N/A").join(", ")
+                              : "N/A";
+                            return (
+                              <Tooltip title={desc} placement="top">
+                                <Box
+                                  component="span"
+                                  sx={{
+                                    maxWidth: 110,
+                                    overflow: "hidden",
+                                    textOverflow: "ellipsis",
+                                    whiteSpace: "nowrap",
+                                    display: "inline-block",
+                                  }}
+                                >
+                                  {desc}
+                                </Box>
+                              </Tooltip>
+                            );
+                          })()}
                         </TableCell>
                         {isAdmin && (
                           <TableCell align="center" sx={{ fontWeight: 500 }}>
-                            {row.created_by_name
-                              ? `${row.created_by_name} (${row.created_by_user_id || ""})`
-                              : row.created_by_email || "-"}
+                            {(() => {
+                              const createdStr = row.created_by_name
+                                ? `${row.created_by_name} (${row.created_by_user_id || ""})`
+                                : row.created_by_email || "-";
+                              return (
+                                <Tooltip title={createdStr} placement="top">
+                                  <Box
+                                    component="span"
+                                    sx={{
+                                      maxWidth: 90,
+                                      overflow: "hidden",
+                                      textOverflow: "ellipsis",
+                                      whiteSpace: "nowrap",
+                                      display: "inline-block",
+                                    }}
+                                  >
+                                    {createdStr}
+                                  </Box>
+                                </Tooltip>
+                              );
+                            })()}
                           </TableCell>
                         )}
-                        <TableCell align="center">
+                        <TableCell align="center" sx={{ whiteSpace: "nowrap", px: 0.5 }}>
                           <Box
                             sx={{
                               display: "flex",
                               justifyContent: "center",
-                              gap: 1,
+                              alignItems: "center",
+                              gap: 0.5,
+                              flexWrap: "nowrap",
                             }}
                           >
                             {/* Print button for all invoice statuses */}
@@ -2508,9 +2591,9 @@ export default function BasicTable() {
                                 size="small"
                                 onClick={() => handleButtonClick(row)}
                                 sx={{
-                                  minWidth: "32px",
-                                  width: "32px",
-                                  height: "32px",
+                                  minWidth: "28px",
+                                  width: "28px",
+                                  height: "28px",
                                   p: 0,
                                   "&:hover": {
                                     backgroundColor:
@@ -2528,7 +2611,7 @@ export default function BasicTable() {
                                   },
                                 }}
                               >
-                                <PrintIcon fontSize="small" />
+                                <PrintIcon sx={{ fontSize: "15px" }} />
                               </Button>
                             </Tooltip>
                             <Tooltip title="View Invoice Details">
@@ -2538,9 +2621,9 @@ export default function BasicTable() {
                                 size="small"
                                 onClick={() => handleViewInvoice(row)}
                                 sx={{
-                                  minWidth: "32px",
-                                  width: "32px",
-                                  height: "32px",
+                                  minWidth: "28px",
+                                  width: "28px",
+                                  height: "28px",
                                   p: 0,
                                   "&:hover": {
                                     backgroundColor: "primary.main",
@@ -2549,7 +2632,7 @@ export default function BasicTable() {
                                   },
                                 }}
                               >
-                                <VisibilityIcon fontSize="small" />
+                                <VisibilityIcon sx={{ fontSize: "15px" }} />
                               </Button>
                             </Tooltip>
                             {!isInvoiceLocked(row) && (
@@ -2564,9 +2647,9 @@ export default function BasicTable() {
                                       size="small"
                                       onClick={() => handleEditInvoice(row)}
                                       sx={{
-                                        minWidth: "32px",
-                                        width: "32px",
-                                        height: "32px",
+                                        minWidth: "28px",
+                                        width: "28px",
+                                        height: "28px",
                                         p: 0,
                                         "&:hover": {
                                           backgroundColor: "warning.main",
@@ -2575,7 +2658,7 @@ export default function BasicTable() {
                                         },
                                       }}
                                     >
-                                      <EditIcon fontSize="small" />
+                                      <EditIcon sx={{ fontSize: "15px" }} />
                                     </Button>
                                   </Tooltip>
                                 </PermissionGate>
@@ -2587,9 +2670,9 @@ export default function BasicTable() {
                                       size="small"
                                       onClick={() => handleDeleteClick(row)}
                                       sx={{
-                                        minWidth: "32px",
-                                        width: "32px",
-                                        height: "32px",
+                                        minWidth: "28px",
+                                        width: "28px",
+                                        height: "28px",
                                         p: 0,
                                         "&:hover": {
                                           backgroundColor: "error.main",
@@ -2598,7 +2681,7 @@ export default function BasicTable() {
                                         },
                                       }}
                                     >
-                                      <DeleteIcon fontSize="small" />
+                                      <DeleteIcon sx={{ fontSize: "15px" }} />
                                     </Button>
                                   </Tooltip>
                                 </PermissionGate>

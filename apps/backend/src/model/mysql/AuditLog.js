@@ -22,7 +22,7 @@ const AuditLog = masterSequelize.define(
       comment: "ID of the affected entity",
     },
     operation: {
-      type: DataTypes.ENUM("CREATE", "UPDATE", "DELETE", "SAVE_DRAFT", "SAVE_AND_VALIDATE", "SUBMIT_TO_FBR", "BULK_CREATE"),
+      type: DataTypes.ENUM("CREATE", "UPDATE", "DELETE", "SAVE_DRAFT", "SAVE_AND_VALIDATE", "SUBMIT_TO_FBR", "BULK_CREATE", "RECOVER", "RESTORE"),
       allowNull: false,
       comment: "Type of operation performed",
     },

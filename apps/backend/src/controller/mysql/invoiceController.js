@@ -3381,28 +3381,65 @@ export const restoreInvoiceFromActionLog = async (req, res) => {
       };
     }
 
-    // Check if an active (non-deleted) invoice with the same companyInvoiceRefNo or system_invoice_id already exists in database
-    const compRefNo = invoiceData.companyInvoiceRefNo || invoiceData.invoiceRefNo || invoiceData.internal_invoice_no;
+    // Check if an active (non-deleted) invoice with matching ref #, system ID, or invoice number already exists in database
+    const compRefNo = (
+      invoiceData.companyInvoiceRefNo ||
+      invoiceData.company_invoice_ref_no ||
+      invoiceData.invoiceRefNo ||
+      invoiceData.internal_invoice_no ||
+      invoiceData.internalInvoiceNo ||
+      ""
+    ).trim();
+
+    const sysInvId = (
+      invoiceData.system_invoice_id ||
+      actionLog.system_invoice_id ||
+      ""
+    ).trim();
+
+    const invNo = (
+      invoiceData.invoice_number ||
+      actionLog.invoice_number ||
+      ""
+    ).trim();
+
     const checkConditions = [];
-    if (compRefNo && String(compRefNo).trim()) {
-      checkConditions.push({ companyInvoiceRefNo: compRefNo.trim() });
+    if (compRefNo) {
+      checkConditions.push({ companyInvoiceRefNo: compRefNo });
+      checkConditions.push({ invoiceRefNo: compRefNo });
+      checkConditions.push({ internal_invoice_no: compRefNo });
+      checkConditions.push({ sourceInvoiceNo: compRefNo });
     }
-    if (invoiceData.system_invoice_id) {
-      checkConditions.push({ system_invoice_id: invoiceData.system_invoice_id });
+    if (sysInvId) {
+      checkConditions.push({ system_invoice_id: sysInvId });
+    }
+    if (invNo) {
+      checkConditions.push({ invoice_number: invNo });
     }
 
     if (checkConditions.length > 0) {
+      const activeDupWhere = {
+        isDeleted: { [Op.not]: true },
+        [Op.or]: checkConditions,
+      };
+
+      if (actionLog.original_invoice_id) {
+        activeDupWhere.id = { [Op.ne]: actionLog.original_invoice_id };
+      }
+
       const activeDuplicate = await Invoice.findOne({
-        where: {
-          isDeleted: false,
-          [Op.or]: checkConditions,
-        },
+        where: activeDupWhere,
       });
 
       if (activeDuplicate) {
+        const conflictRef =
+          compRefNo ||
+          activeDuplicate.companyInvoiceRefNo ||
+          activeDuplicate.system_invoice_id ||
+          activeDuplicate.invoice_number;
         return res.status(400).json({
           success: false,
-          message: `Cannot restore invoice: An active invoice with Company Invoice Ref # '${compRefNo || activeDuplicate.companyInvoiceRefNo || activeDuplicate.system_invoice_id}' already exists in the database.`,
+          message: `Cannot restore invoice: An active invoice with Company Invoice Ref / Number '${conflictRef}' already exists in the database.`,
         });
       }
     }
@@ -3422,17 +3459,47 @@ export const restoreInvoiceFromActionLog = async (req, res) => {
         });
       }
 
+      // Re-verify inside transaction that no OTHER active invoice exists
+      if (checkConditions.length > 0) {
+        const transDupWhere = {
+          isDeleted: { [Op.not]: true },
+          [Op.or]: checkConditions,
+        };
+        const excludeIds = [];
+        if (actionLog.original_invoice_id) excludeIds.push(actionLog.original_invoice_id);
+        if (existingInvoice?.id) excludeIds.push(existingInvoice.id);
+
+        if (excludeIds.length > 0) {
+          transDupWhere.id = { [Op.notIn]: excludeIds };
+        }
+
+        const transDuplicate = await Invoice.findOne({
+          where: transDupWhere,
+          transaction: t,
+        });
+
+        if (transDuplicate) {
+          const conflictRef =
+            compRefNo ||
+            transDuplicate.companyInvoiceRefNo ||
+            transDuplicate.system_invoice_id ||
+            transDuplicate.invoice_number;
+          throw new Error(`Cannot restore invoice: An active invoice with Company Invoice Ref / Number '${conflictRef}' already exists in the database.`);
+        }
+      }
+
       let restoredInvoiceId;
 
       if (existingInvoice) {
-        // Un-delete if present
-        await existingInvoice.update(
-          {
-            isDeleted: false,
-            status: invoiceData.status || "posted",
-          },
-          { transaction: t }
-        );
+        // Un-delete if present and restore original snapshot unique identifiers
+        const updateData = {
+          isDeleted: false,
+          status: invoiceData.status || "posted",
+        };
+        if (invoiceData.sourceInvoiceNo) updateData.sourceInvoiceNo = invoiceData.sourceInvoiceNo;
+        if (invoiceData.system_invoice_id) updateData.system_invoice_id = invoiceData.system_invoice_id;
+
+        await existingInvoice.update(updateData, { transaction: t });
         restoredInvoiceId = existingInvoice.id;
 
         // Restore soft-deleted items if any
@@ -3445,6 +3512,45 @@ export const restoreInvoiceFromActionLog = async (req, res) => {
         const { id, created_at, updated_at, createdAt, updatedAt, ...cleanInvoiceData } = invoiceData;
         cleanInvoiceData.isDeleted = false;
         if (!cleanInvoiceData.status) cleanInvoiceData.status = "posted";
+
+        // Free up any conflicting soft-deleted rows holding onto unique sourceInvoiceNo or system_invoice_id
+        if (cleanInvoiceData.sourceInvoiceNo) {
+          const softDeletedSourceDupes = await Invoice.findAll({
+            where: {
+              sourceInvoiceNo: cleanInvoiceData.sourceInvoiceNo,
+              isDeleted: true,
+            },
+            transaction: t,
+          });
+          for (const dupe of softDeletedSourceDupes) {
+            await dupe.update(
+              {
+                sourceInvoiceNo: null,
+                system_invoice_id: `DEL_${dupe.id}`,
+              },
+              { transaction: t }
+            );
+          }
+        }
+
+        if (cleanInvoiceData.system_invoice_id) {
+          const softDeletedSysDupes = await Invoice.findAll({
+            where: {
+              system_invoice_id: cleanInvoiceData.system_invoice_id,
+              isDeleted: true,
+            },
+            transaction: t,
+          });
+          for (const dupe of softDeletedSysDupes) {
+            await dupe.update(
+              {
+                sourceInvoiceNo: null,
+                system_invoice_id: `DEL_${dupe.id}`,
+              },
+              { transaction: t }
+            );
+          }
+        }
 
         const newInvoice = await Invoice.create(cleanInvoiceData, { transaction: t });
         restoredInvoiceId = newInvoice.id;
@@ -4266,6 +4372,13 @@ export const deleteInvoice = async (req, res) => {
       console.log(`🗑️ [HardDelete] Permanently deleted posted invoice ID ${invoice.id} and its items from database.`);
     } else {
       // Soft delete for unposted / draft invoices
+      // Clear unique sourceInvoiceNo (null) and format system_invoice_id as DEL_id to prevent ER_DATA_TOO_LONG and DB index collisions
+      const updatePayload = {
+        isDeleted: true,
+        sourceInvoiceNo: null,
+        system_invoice_id: `DEL_${invoice.id}`,
+      };
+
       await req.tenantModels.InvoiceItem.update(
         { isDeleted: true },
         {
@@ -4273,7 +4386,7 @@ export const deleteInvoice = async (req, res) => {
         },
       );
 
-      await invoice.update({ isDeleted: true });
+      await invoice.update(updatePayload);
     }
 
     // Check if this is an automatic deletion during FBR submission
@@ -4386,7 +4499,115 @@ export const recoverInvoice = async (req, res) => {
       });
     }
 
+    // Check if an active (non-deleted) invoice with matching companyInvoiceRefNo, system_invoice_id, or sourceInvoiceNo already exists
+    const compRefNo = (
+      invoice.companyInvoiceRefNo ||
+      invoice.invoiceRefNo ||
+      invoice.internal_invoice_no ||
+      ""
+    ).trim();
+
+    const rawSysId = invoice.system_invoice_id || "";
+    const cleanSysId = rawSysId.startsWith("DEL_") ? "" : rawSysId.trim();
+
+    const checkConditions = [];
+    if (compRefNo) {
+      checkConditions.push({ companyInvoiceRefNo: compRefNo });
+      checkConditions.push({ invoiceRefNo: compRefNo });
+      checkConditions.push({ internal_invoice_no: compRefNo });
+      checkConditions.push({ sourceInvoiceNo: compRefNo });
+    }
+    if (cleanSysId) {
+      checkConditions.push({ system_invoice_id: cleanSysId });
+    }
+    if (invoice.invoice_number) {
+      checkConditions.push({ invoice_number: invoice.invoice_number.trim() });
+    }
+
+    if (checkConditions.length > 0) {
+      const activeDuplicate = await Invoice.findOne({
+        where: {
+          isDeleted: { [Op.not]: true },
+          id: { [Op.ne]: invoice.id },
+          [Op.or]: checkConditions,
+        },
+      });
+
+      if (activeDuplicate) {
+        const conflictRef =
+          compRefNo ||
+          activeDuplicate.companyInvoiceRefNo ||
+          activeDuplicate.system_invoice_id ||
+          activeDuplicate.invoice_number;
+        return res.status(400).json({
+          success: false,
+          message: `Cannot restore invoice: An active invoice with Company Invoice Ref / Number '${conflictRef}' already exists in the database.`,
+        });
+      }
+    }
+
     await req.tenantDb.transaction(async (t) => {
+      const updateData = { isDeleted: false };
+
+      // Ensure system_invoice_id is restored to proper INV- format
+      let targetSystemInvoiceId = invoice.system_invoice_id;
+
+      if (
+        !targetSystemInvoiceId ||
+        targetSystemInvoiceId.startsWith("DEL_") ||
+        targetSystemInvoiceId.startsWith("DRAFT_") ||
+        targetSystemInvoiceId.startsWith("SAVED_") ||
+        !targetSystemInvoiceId.startsWith("INV-")
+      ) {
+        // Try to find the original system_invoice_id from AuditLog before deletion
+        try {
+          const auditLogs = await AuditLog.findAll({
+            where: {
+              entityType: "invoice",
+              entityId: invoice.id,
+            },
+            order: [["created_at", "DESC"]],
+            transaction: t,
+          });
+
+          for (const log of auditLogs) {
+            let parsedOld = null, parsedNew = null;
+            try { parsedOld = log.oldValues ? JSON.parse(log.oldValues) : null; } catch (e) {}
+            try { parsedNew = log.newValues ? JSON.parse(log.newValues) : null; } catch (e) {}
+
+            const candidateId = parsedOld?.system_invoice_id || parsedNew?.system_invoice_id;
+            if (candidateId && candidateId.startsWith("INV-") && !candidateId.startsWith("DEL_")) {
+              targetSystemInvoiceId = candidateId;
+              break;
+            }
+          }
+        } catch (e) {
+          console.warn("Could not retrieve original system_invoice_id from AuditLog:", e);
+        }
+
+        // Check if targetSystemInvoiceId is valid and not taken by another active invoice
+        if (targetSystemInvoiceId && targetSystemInvoiceId.startsWith("INV-")) {
+          const existingActive = await Invoice.findOne({
+            where: {
+              system_invoice_id: targetSystemInvoiceId,
+              id: { [Op.ne]: invoice.id },
+              isDeleted: { [Op.not]: true },
+            },
+            transaction: t,
+          });
+          if (existingActive) {
+            targetSystemInvoiceId = null; // ID occupied, generate new sequence
+          }
+        }
+
+        // If no valid or available system_invoice_id found, generate next sequence ID
+        if (!targetSystemInvoiceId || !targetSystemInvoiceId.startsWith("INV-")) {
+          targetSystemInvoiceId = await generateSystemInvoiceId(Invoice);
+        }
+
+        updateData.system_invoice_id = targetSystemInvoiceId;
+      }
+
       await InvoiceItem.update(
         { isDeleted: false },
         {
@@ -4395,12 +4616,9 @@ export const recoverInvoice = async (req, res) => {
         },
       );
 
-      await invoice.update(
-        { isDeleted: false },
-        {
-          transaction: t,
-        },
-      );
+      await invoice.update(updateData, {
+        transaction: t,
+      });
     });
 
     try {
@@ -4472,19 +4690,23 @@ export const recoverInvoice = async (req, res) => {
       })),
     };
 
-    await logAuditEvent(
-      req,
-      "invoice",
-      invoice.id,
-      "RECOVER",
-      null,
-      newValues,
-      {
-        entityName: invoice.invoice_number || invoice.system_invoice_id,
-        endpoint: req.originalUrl,
-        method: req.method,
-      },
-    );
+    try {
+      await logAuditEvent(
+        req,
+        "invoice",
+        invoice.id,
+        "RECOVER",
+        null,
+        newValues,
+        {
+          entityName: invoice.invoice_number || invoice.system_invoice_id,
+          endpoint: req.originalUrl,
+          method: req.method,
+        },
+      );
+    } catch (auditErr) {
+      console.warn("Non-fatal error logging audit event for invoice recovery:", auditErr.message);
+    }
 
     res.status(200).json({
       success: true,
